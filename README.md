@@ -37,7 +37,7 @@ let batch = Spine.Batch(player);
 - `SetSprite` 不校验图集 key；不存在时在 `Collect` 返回 false，`Batch(player).error` 报 `missing atlas region`。
 - `RenderPreview*` 只绘制 region 附件，mesh 跳过。
 - 本模块不依赖窗口/GPU；GPU 蒙皮由 BlackEngine 的 `spine_gpu.wang` 负责。
-- native AOT：`--native` 目前因上游 `Spine43.wang` 使用 `byte[]` 触发工具链 `AOT does not support type byte[] yet`；解释器 `wang test` 全绿。`wang run` 加载含 animations 的骨架会触发上游解释器栈溢出（无动画骨架正常），请用 `wang test` 路径验证。
+- 原生兼容：`Spine43.wang` JSON 解析器不依赖 `bytes`/`AsBytes`，可用 `wang build-cpp`（Windows Player 后端）原生编译；Cranelift `--native` 测试当前受上游 `Math.Abs` 未实现限制，`wang test` 解释器全绿。`wang run` 加载含 animations 的骨架会触发上游解释器栈溢出（无动画骨架正常），请用 `wang test` 路径验证。
 
 ## 测试
 
