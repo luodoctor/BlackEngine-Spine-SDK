@@ -65,6 +65,6 @@ $w = "build\toolchain\wang.exe"
 & $w test tests\Spine.test.wang -j 1
 ```
 
-结果：`check` 通过（5 模块 / 248 函数 / 42 struct）；`tests/Spine.test.wang` 解释器 14/14 通过。
+结果：`check` 通过（5 模块 / 249 函数 / 42 struct）；`tests/Spine.test.wang` 解释器 14/14 通过。
 
 独立发行镜像见 `neko233-com/BlackEngine-Spine-SDK`（public）；内置版本以 BlackEngine 仓库 `src/lib/Spine.wang` 为准。
