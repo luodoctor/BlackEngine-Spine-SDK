@@ -60,7 +60,7 @@ fn Asset() -> Spine.Asset {
     return a;
 }
 
-@test
+@Test
 fn constants_and_version() {
     AssertEq(Spine.Version(), "1.0.0");
     AssertEq(Spine.TrackCount(), 8);
@@ -85,7 +85,7 @@ fn constants_and_version() {
     AssertEq(Spine.Rgba(-5, 300, 1, 255), Spine.Rgba(0, 255, 1, 255));
 }
 
-@test
+@Test
 fn load_and_validate_clean_asset() {
     let a = Asset();
     let rep = Spine.Validate(a.skel, a.sheet);
@@ -120,7 +120,7 @@ fn load_and_validate_clean_asset() {
     Assert(Spine.AnimationDuration(a.skel, "nope") < 0.0);
 }
 
-@test
+@Test
 fn validate_reports_problems() {
     let bad = Spine.LoadAsset("(not json", ATLAS);
     Assert(!bad.ok);
@@ -187,7 +187,7 @@ fn validate_reports_problems() {
     }
 }
 
-@test
+@Test
 fn inspect_atlas_reports_and_rejections() {
     let ok = Spine.InspectAtlas(ATLAS);
     Assert(ok.ok);
@@ -216,7 +216,7 @@ fn inspect_atlas_reports_and_rejections() {
     Assert(multi.error.Contains("pages"));
 }
 
-@test
+@Test
 fn playback_lifecycle_speed_alpha_and_time() {
     let a = Asset();
     let p = Spine.NewPlayer(a.skel);
@@ -322,7 +322,7 @@ fn playback_lifecycle_speed_alpha_and_time() {
     Assert(!Spine.SetTrackTime(p, 99, 0.0));
 }
 
-@test
+@Test
 fn play_once_multi_queue_and_complete_events() {
     let a = Asset();
     let p = Spine.NewPlayer(a.skel);
@@ -384,7 +384,7 @@ fn play_once_multi_queue_and_complete_events() {
     AssertEq(Spine.Playback(t, 5).active, false);
 }
 
-@test
+@Test
 fn pause_visibility_bounds_and_try_play() {
     let a = Asset();
     let p = Spine.NewPlayer(a.skel);
@@ -428,7 +428,7 @@ fn pause_visibility_bounds_and_try_play() {
     Assert(Close(Spine.Playback(p, 3).time, 0.1));
 }
 
-@test
+@Test
 fn wardrobe_attachments_sprites_colors_and_restore() {
     let a = Asset();
     let p = Spine.NewPlayer(a.skel);
@@ -530,7 +530,7 @@ fn wardrobe_attachments_sprites_colors_and_restore() {
     AssertEq(Spine.Batch(p).items.Len(), 2);
 }
 
-@test
+@Test
 fn skins_switch_priority_and_restore() {
     let a = Asset();
     let p = Spine.NewPlayer(a.skel);
@@ -573,7 +573,7 @@ fn skins_switch_priority_and_restore() {
     AssertEq(a.skel.skins.Get((a.skel.skins.Len() - 1) as int32).name, "@sdk_override");
 }
 
-@test
+@Test
 fn sockets_follow_bone_world_transform() {
     let a = Asset();
     let p = Spine.NewPlayer(a.skel);
@@ -605,7 +605,7 @@ fn sockets_follow_bone_world_transform() {
     Assert(Close(root.rotation, 15.0));
 }
 
-@test
+@Test
 fn scene_batch_transform_and_isolation() {
     let a = Asset();
     let b = Spine.LoadAsset(RIG, ATLAS);
@@ -657,7 +657,7 @@ fn scene_batch_transform_and_isolation() {
     AssertEq(Spine.Playback(pb, 0).active, false);
 }
 
-@test
+@Test
 fn bake_and_baked_player() {
     let a = Asset();
     let skel = a.skel;
@@ -725,7 +725,7 @@ fn bake_and_baked_player() {
     Assert(Close(lbp.time, 1.0));
 }
 
-@test
+@Test
 fn preview_pixel_regression() {
     let a = Asset();
     let p = Spine.NewPlayer(a.skel);
@@ -763,7 +763,7 @@ fn preview_pixel_regression() {
     Assert(!Spine.RenderPreviewBaked(Spine.NewBakedPlayer(a.skel, Spine.Bake(a.skel, "nope", 10.0, false)), a.sheet, 64, 48).ok);
 }
 
-@test
+@Test
 fn event_queue_is_bounded() {
     let a = Asset();
     let p = Spine.NewPlayer(a.skel);
