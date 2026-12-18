@@ -1,0 +1,7 @@
+[package]
+name = "blackengine-spine-sdk"
+version = "0.1.0"
+entry = "src/sdk.wang"
+
+[dependencies]
+spine = { path = "../BlackEngine/packages/spine43" }

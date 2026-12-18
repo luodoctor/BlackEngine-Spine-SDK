@@ -1,0 +1,854 @@
+// BlackEngine - Spine SDK (playback, wardrobe, sockets, batch output, bake, import checks).
+//
+// Layers on top of the `blackengine-spine43` package (import alias `spine`).
+// One file on purpose: Wang modules cannot re-export types across files, so
+// every public class and function lives here.
+//
+// Hard rules: no wall clock, no random source, no global mutable state, no
+// file/GPU access. All time comes from tick(dt).
+
+import spine;
+
+@version("1")
+
+let TRACK_COUNT: int64 = 8;
+let MAX_EVENTS: int64 = 64;
+let EV_NONE: int64 = 0;
+let EV_START: int64 = 1;
+let EV_COMPLETE: int64 = 2;
+let EV_LOOP: int64 = 3;
+let WHITE: int64 = 4294967295;
+let OVERRIDE_SKIN: string = "@sdk_override";
+let MAX_BAKE_FRAMES: int64 = 2048;
+
+pub fn sdk_version() -> string {
+    return "0.1.0";
+}
+
+// ---------------------------------------------------------------------------
+// Asset loading and validation
+// ---------------------------------------------------------------------------
+
+pub class Asset {
+    ok: bool;
+    error: string;
+    skel: spine.Skeleton;
+    sheet: spine.Sheet;
+}
+
+fn blank_skeleton() -> spine.Skeleton {
+    return new spine.Skeleton {
+        spine: "", setup_relative: false, width: 0.0, height: 0.0,
+        bones: List.New(), slots: List.New(), skins: List.New(),
+        draw_order: List.New(), animations: List.New(),
+    };
+}
+
+fn blank_sheet() -> spine.Sheet {
+    return new spine.Sheet { ok: false, error: "", page: "", width: 0, height: 0, rects: Map.New() };
+}
+
+// Every call parses a fresh skeleton. Wardrobe edits mutate the skeleton, so
+// never share one Asset between two on-screen characters: call load_asset per
+// character (or parse once per character from the same text).
+pub fn load_asset(json_text: string, atlas_text: string) -> Asset {
+    let lr = spine.bounded_load(json_text);
+    let sheet = spine.atlas_load(atlas_text);
+    if (!lr.ok) {
+        return new Asset { ok: false, error: lr.error, skel: lr.skel, sheet: sheet };
+    }
+    if (!sheet.ok) {
+        return new Asset { ok: false, error: sheet.error, skel: lr.skel, sheet: sheet };
+    }
+    return new Asset { ok: true, error: "", skel: lr.skel, sheet: sheet };
+}
+
+pub fn load_asset_skelonly(json_text: string) -> Asset {
+    let lr = spine.bounded_load(json_text);
+    if (!lr.ok) {
+        return new Asset { ok: false, error: lr.error, skel: lr.skel, sheet: blank_sheet() };
+    }
+    return new Asset { ok: true, error: "", skel: lr.skel, sheet: blank_sheet() };
+}
+
+pub class Report {
+    ok: bool;
+    version: string;
+    bones: int64;
+    slots: int64;
+    skins: int64;
+    animations: int64;
+    regions: int64;
+    page: string;
+    page_width: int64;
+    page_height: int64;
+    missing: List<string>;
+    out_of_bounds: List<string>;
+    errors: List<string>;
+}
+
+fn list_has(xs: List<string>, value: string) -> bool {
+    var i: int64 = 0;
+    while (i < xs.Len()) {
+        if (xs.Get(i as int32) == value) { return true; }
+        i += 1;
+    }
+    return false;
+}
+
+fn push_unique(xs: List<string>, value: string) {
+    if (!list_has(xs, value)) { xs.Push(value); }
+}
+
+// Import-time diagnostics (mirrors the openSpineSDK import report):
+// version, counts, drawable slots -> attachment -> atlas region, page bounds.
+pub fn validate(skel: spine.Skeleton, sheet: spine.Sheet) -> Report {
+    let missing: List<string> = List.New();
+    let oob: List<string> = List.New();
+    let errors: List<string> = List.New();
+    let r = new Report {
+        ok: false, version: skel.spine, bones: skel.bones.Len(), slots: skel.slots.Len(),
+        skins: skel.skins.Len(), animations: skel.animations.Len(),
+        regions: 0, page: sheet.page, page_width: sheet.width, page_height: sheet.height,
+        missing: missing, out_of_bounds: oob, errors: errors,
+    };
+    if (skel.spine == "") {
+        errors.Push("skeleton: empty version (not loaded)");
+    } else if (!skel.spine.StartsWith("4.3")) {
+        errors.Push("skeleton: expected Spine 4.3, got " + skel.spine);
+    }
+    if (sheet.ok) {
+        r.regions = sheet.rects.Len();
+        let keys = sheet.rects.Keys();
+        var i: int64 = 0;
+        while (i < keys.Len()) {
+            let key = keys.Get(i as int32);
+            if (sheet.rects.Has(key)) {
+                let rect = sheet.rects.Get(key);
+                if (rect.width <= 0 || rect.height <= 0 || rect.left < 0 || rect.top < 0
+                    || rect.left + rect.width > sheet.width || rect.top + rect.height > sheet.height) {
+                    oob.Push(key);
+                }
+            }
+            i += 1;
+        }
+    } else if (sheet.error != "" || r.regions == 0) {
+        if (sheet.error != "") {
+            errors.Push(sheet.error);
+        } else {
+            errors.Push("atlas: not loaded");
+        }
+    }
+    var d: int64 = 0;
+    while (d < skel.draw_order.Len()) {
+        let si = skel.draw_order.Get(d as int32);
+        d += 1;
+        if (si < 0 || si >= skel.slots.Len()) {
+            push_unique(errors, "draw_order: invalid slot index " + ToString(si));
+            continue;
+        }
+        let slot = skel.slots.Get(si as int32);
+        if (slot.attachment_name == "") { continue; }
+        let att = spine.attachment_at(skel, si, slot.attachment_name);
+        if (!att.found) {
+            push_unique(missing, "slot " + slot.name + ": attachment " + slot.attachment_name);
+            continue;
+        }
+        if (att.kind != "region" && att.kind != "mesh") {
+            push_unique(errors, "slot " + slot.name + ": unsupported attachment kind '" + att.kind + "'");
+            continue;
+        }
+        if (sheet.ok) {
+            var path = att.path;
+            if (path == "") { path = att.name; }
+            if (!sheet.rects.Has(path)) {
+                push_unique(missing, "slot " + slot.name + ": region " + path);
+            }
+        }
+    }
+    r.ok = errors.Len() == 0 && missing.Len() == 0 && oob.Len() == 0;
+    return r;
+}
+
+pub fn report_text(r: Report) -> string {
+    var out = "ok=" + bool_text(r.ok) + " version=" + r.version
+        + " bones=" + ToString(r.bones) + " slots=" + ToString(r.slots)
+        + " skins=" + ToString(r.skins) + " anims=" + ToString(r.animations)
+        + " regions=" + ToString(r.regions) + " page=" + r.page
+        + " size=" + ToString(r.page_width) + "x" + ToString(r.page_height);
+    var i: int64 = 0;
+    while (i < r.errors.Len()) {
+        out = out + "\nerror: " + r.errors.Get(i as int32);
+        i += 1;
+    }
+    i = 0;
+    while (i < r.missing.Len()) {
+        out = out + "\nmissing: " + r.missing.Get(i as int32);
+        i += 1;
+    }
+    i = 0;
+    while (i < r.out_of_bounds.Len()) {
+        out = out + "\nout_of_bounds: " + r.out_of_bounds.Get(i as int32);
+        i += 1;
+    }
+    return out;
+}
+
+fn bool_text(b: bool) -> string {
+    if (b) { return "true"; }
+    return "false";
+}
+
+// ---------------------------------------------------------------------------
+// Player: bounded playback state over spine.State (8 tracks)
+// ---------------------------------------------------------------------------
+
+pub class Event {
+    kind: int64;
+    track: int64;
+    animation: string;
+}
+
+pub class Playback {
+    ok: bool;
+    active: bool;
+    name: string;
+    loop: bool;
+    time: float64;
+    duration: float64;
+    progress: float64;
+    complete: bool;
+}
+
+pub class Player {
+    skel: spine.Skeleton;
+    state: spine.State;
+    names: List<string>;
+    loops: List<bool>;
+    queue_name: List<string>;
+    queue_loop: List<bool>;
+    alpha: List<float64>;
+    speed: float64;
+    visible: bool;
+    paused: bool;
+    events: List<Event>;
+    dropped: int64;
+    batch: spine.Batch;
+    ov_slot: List<string>;
+    ov_orig: List<string>;
+    sprite_seq: int64;
+}
+
+pub fn player_new(skel: spine.Skeleton) -> Player {
+    let names: List<string> = List.New();
+    let loops: List<bool> = List.New();
+    let qn: List<string> = List.New();
+    let ql: List<bool> = List.New();
+    let al: List<float64> = List.New();
+    var i: int64 = 0;
+    while (i < TRACK_COUNT) {
+        names.Push("");
+        loops.Push(false);
+        qn.Push("");
+        ql.Push(false);
+        al.Push(1.0);
+        i += 1;
+    }
+    return new Player {
+        skel: skel, state: spine.state_new(skel),
+        names: names, loops: loops, queue_name: qn, queue_loop: ql, alpha: al,
+        speed: 1.0, visible: true, paused: false,
+        events: List.New(), dropped: 0,
+        batch: new spine.Batch { ok: true, error: "", items: List.New() },
+        ov_slot: List.New(), ov_orig: List.New(), sprite_seq: 0,
+    };
+}
+
+fn valid_track(track: int64) -> bool {
+    return track >= 0 && track < TRACK_COUNT;
+}
+
+pub fn has_animation(skel: spine.Skeleton, name: string) -> bool {
+    if (name == "") { return false; }
+    return spine.animation_index(skel, name) >= 0;
+}
+
+pub fn animation_names(skel: spine.Skeleton) -> List<string> {
+    let out: List<string> = List.New();
+    var i: int64 = 0;
+    while (i < skel.animations.Len()) {
+        out.Push(skel.animations.Get(i as int32).name);
+        i += 1;
+    }
+    return out;
+}
+
+fn push_event(p: Player, kind: int64, track: int64, anim: string) {
+    if (p.events.Len() >= MAX_EVENTS) {
+        p.events.Remove(0 as int32);
+        p.dropped += 1;
+    }
+    p.events.Push(new Event { kind: kind, track: track, animation: anim });
+}
+
+pub fn event_count(p: Player) -> int64 {
+    return p.events.Len();
+}
+
+// Returns kind EV_NONE when the queue is empty.
+pub fn read_event(p: Player) -> Event {
+    if (p.events.Len() == 0) {
+        return new Event { kind: EV_NONE, track: 0, animation: "" };
+    }
+    let e = p.events.Get(0 as int32);
+    p.events.Remove(0 as int32);
+    return e;
+}
+
+pub fn play_on(p: Player, track: int64, name: string, loop: bool) -> bool {
+    if (!valid_track(track) || !has_animation(p.skel, name)) { return false; }
+    if (!spine.state_set_track(p.state, p.skel, track, name, 0.0, loop, p.alpha.Get(track as int32))) {
+        return false;
+    }
+    p.names.Set(track as int32, name);
+    p.loops.Set(track as int32, loop);
+    p.queue_name.Set(track as int32, "");
+    p.queue_loop.Set(track as int32, false);
+    push_event(p, EV_START, track, name);
+    return true;
+}
+
+pub fn play(p: Player, name: string, loop: bool) -> bool {
+    return play_on(p, 0, name, loop);
+}
+
+pub fn play_once(p: Player, name: string) -> bool {
+    return play_on(p, 0, name, false);
+}
+
+pub fn play_if_changed(p: Player, name: string, loop: bool) -> bool {
+    if (p.names.Get(0) == name && p.loops.Get(0) == loop && p.state.tracks.Get(0).active) {
+        return true;
+    }
+    return play_on(p, 0, name, loop);
+}
+
+pub fn try_play(p: Player, name: string, loop: bool) -> bool {
+    if (!has_animation(p.skel, name)) { return false; }
+    return play_on(p, 0, name, loop);
+}
+
+// One pending entry per track. If the track is idle the animation starts now.
+pub fn queue_on(p: Player, track: int64, name: string, loop: bool) -> bool {
+    if (!valid_track(track) || !has_animation(p.skel, name)) { return false; }
+    let t = p.state.tracks.Get(track as int32);
+    if (!t.active || t.anim < 0) { return play_on(p, track, name, loop); }
+    p.queue_name.Set(track as int32, name);
+    p.queue_loop.Set(track as int32, loop);
+    return true;
+}
+
+pub fn queue(p: Player, name: string, loop: bool) -> bool {
+    return queue_on(p, 0, name, loop);
+}
+
+pub fn stop_track(p: Player, track: int64) -> bool {
+    if (!valid_track(track)) { return false; }
+    spine.state_clear_track(p.state, track);
+    p.names.Set(track as int32, "");
+    p.loops.Set(track as int32, false);
+    p.queue_name.Set(track as int32, "");
+    p.queue_loop.Set(track as int32, false);
+    return true;
+}
+
+pub fn stop(p: Player) {
+    var i: int64 = 0;
+    while (i < TRACK_COUNT) {
+        stop_track(p, i);
+        i += 1;
+    }
+}
+
+pub fn set_speed(p: Player, speed: float64) -> bool {
+    if (!(speed >= 0.0) || speed > 100.0) { return false; }
+    p.speed = speed;
+    return true;
+}
+
+pub fn set_visible(p: Player, visible: bool) {
+    p.visible = visible;
+}
+
+pub fn set_paused(p: Player, paused: bool) {
+    p.paused = paused;
+}
+
+pub fn set_track_alpha(p: Player, track: int64, alpha: float64) -> bool {
+    if (!valid_track(track)) { return false; }
+    var a = alpha;
+    if (a < 0.0) { a = 0.0; }
+    if (a > 1.0) { a = 1.0; }
+    p.alpha.Set(track as int32, a);
+    let name = p.names.Get(track as int32);
+    let t = p.state.tracks.Get(track as int32);
+    if (t.active && name != "") {
+        return spine.state_set_track(p.state, p.skel, track, name, t.time, p.loops.Get(track as int32), a);
+    }
+    return true;
+}
+
+pub fn sample(p: Player) -> bool {
+    return spine.state_sample(p.state, p.skel);
+}
+
+fn advance_track(p: Player, track: int64, delta: float64) {
+    let t = p.state.tracks.Get(track as int32);
+    if (!t.active || t.anim < 0 || t.anim >= p.skel.animations.Len()) { return; }
+    let cur = p.skel.animations.Get(t.anim as int32);
+    let dur = cur.duration;
+    t.time = t.time + delta;
+    if (t.time < dur) { return; }
+    if (t.loop) {
+        if (!(dur > 0.0)) { t.time = 0.0; return; }
+        let total = (t.time / dur) as int64;
+        t.time = t.time - (total as float64) * dur;
+        var e: int64 = 0;
+        while (e < total && e < 8) {
+            push_event(p, EV_LOOP, track, cur.name);
+            e += 1;
+        }
+        return;
+    }
+    let over = t.time - dur;
+    push_event(p, EV_COMPLETE, track, cur.name);
+    let pending = p.queue_name.Get(track as int32);
+    if (pending == "") {
+        t.time = dur;
+        return;
+    }
+    let next_loop = p.queue_loop.Get(track as int32);
+    p.queue_name.Set(track as int32, "");
+    p.queue_loop.Set(track as int32, false);
+    if (!spine.state_set_track(p.state, p.skel, track, pending, 0.0, next_loop, p.alpha.Get(track as int32))) {
+        t.time = dur;
+        return;
+    }
+    p.names.Set(track as int32, pending);
+    p.loops.Set(track as int32, next_loop);
+    push_event(p, EV_START, track, pending);
+    // Chain once more when a fast tick overshoots the queued clip as well.
+    let nt = p.state.tracks.Get(track as int32);
+    let next_anim = p.skel.animations.Get(nt.anim as int32);
+    nt.time = over;
+    if (!next_loop && nt.time >= next_anim.duration) {
+        nt.time = next_anim.duration;
+        push_event(p, EV_COMPLETE, track, pending);
+        p.queue_name.Set(track as int32, "");
+    }
+}
+
+
+// Advances every active track by dt * speed, then samples the pose.
+// Returns false (no advance, no sample) when hidden, paused, or dt invalid.
+pub fn tick(p: Player, dt: float64) -> bool {
+    if (!p.visible) { return false; }
+    if (p.paused) { return false; }
+    if (!(dt >= 0.0) || dt > 3600.0) { return false; }
+    let step = dt * p.speed;
+    var i: int64 = 0;
+    while (i < TRACK_COUNT) {
+        let t = p.state.tracks.Get(i as int32);
+        if (t.active) { advance_track(p, i, step); }
+        i += 1;
+    }
+    return spine.state_sample(p.state, p.skel);
+}
+
+pub fn playback(p: Player, track: int64) -> Playback {
+    if (!valid_track(track)) {
+        return new Playback { ok: false, active: false, name: "", loop: false, time: 0.0, duration: 0.0, progress: 0.0, complete: false };
+    }
+    let t = p.state.tracks.Get(track as int32);
+    let name = p.names.Get(track as int32);
+    if (!t.active || t.anim < 0 || name == "") {
+        return new Playback { ok: true, active: false, name: "", loop: false, time: 0.0, duration: 0.0, progress: 0.0, complete: false };
+    }
+    let anim = p.skel.animations.Get(t.anim as int32);
+    let dur = anim.duration;
+    let loop = p.loops.Get(track as int32);
+    var progress = 0.0;
+    if (dur > 0.0) {
+        progress = t.time / dur;
+        if (progress < 0.0) { progress = 0.0; }
+        if (progress > 1.0) { progress = 1.0; }
+    }
+    var complete = false;
+    if (!loop && t.time >= dur) { complete = true; }
+    return new Playback {
+        ok: true, active: true, name: name, loop: loop, time: t.time,
+        duration: dur, progress: progress, complete: complete,
+    };
+}
+
+pub fn pose(p: Player) -> spine.Pose {
+    return p.state.pose;
+}
+
+// ---------------------------------------------------------------------------
+// Wardrobe: slot attachments, sprite override, restore
+// ---------------------------------------------------------------------------
+
+fn find_ov(p: Player, slot_name: string) -> int64 {
+    var i: int64 = 0;
+    while (i < p.ov_slot.Len()) {
+        if (p.ov_slot.Get(i as int32) == slot_name) { return i; }
+        i += 1;
+    }
+    return -1;
+}
+
+fn remember_slot(p: Player, slot_name: string) {
+    if (find_ov(p, slot_name) >= 0) { return; }
+    let si = spine.slot_index(p.skel, slot_name);
+    if (si < 0) { return; }
+    p.ov_slot.Push(slot_name);
+    p.ov_orig.Push(p.skel.slots.Get(si as int32).attachment_name);
+}
+
+// Switches the slot to an attachment that exists in the skeleton ("" hides it).
+pub fn set_attachment(p: Player, slot_name: string, attachment: string) -> bool {
+    let si = spine.slot_index(p.skel, slot_name);
+    if (si < 0) { return false; }
+    if (attachment != "" && !spine.attachment_at(p.skel, si, attachment).found) { return false; }
+    remember_slot(p, slot_name);
+    p.skel.slots.Get(si as int32).attachment_name = attachment;
+    return true;
+}
+
+pub fn hide_slot(p: Player, slot_name: string) -> bool {
+    return set_attachment(p, slot_name, "");
+}
+
+fn override_skin(skel: spine.Skeleton) -> spine.SkinDef {
+    var i: int64 = 0;
+    while (i < skel.skins.Len()) {
+        let s = skel.skins.Get(i as int32);
+        if (s.name == OVERRIDE_SKIN) { return s; }
+        i += 1;
+    }
+    let created = new spine.SkinDef { name: OVERRIDE_SKIN, attachments: List.New() };
+    skel.skins.Push(created);
+    return created;
+}
+
+// Binds the slot to a synthetic region attachment pointing at `region_key`
+// (an atlas region). The generated attachment is appended to the
+// "@sdk_override" skin with a unique name, so repeated calls cannot collide.
+pub fn set_sprite(p: Player, slot_name: string, region_key: string,
+    x: float64, y: float64, width: float64, height: float64) -> bool {
+    if (region_key == "" || !(width > 0.0) || !(height > 0.0)) { return false; }
+    if (width > 8192.0 || height > 8192.0) { return false; }
+    let si = spine.slot_index(p.skel, slot_name);
+    if (si < 0) { return false; }
+    remember_slot(p, slot_name);
+    p.sprite_seq += 1;
+    let gen = "@sdk_sprite_" + ToString(p.sprite_seq);
+    let att = new spine.Attachment {
+        found: true, name: gen, slot_name: slot_name, kind: "region", path: region_key,
+        x: x, y: y, width: width, height: height, rotation: 0.0, scale_x: 1.0, scale_y: 1.0,
+        u0: 0.0, v0: 0.0, u1: 1.0, v1: 1.0, color: WHITE,
+        uvs: List.New(), vertices: List.New(), weights: List.New(), indices: List.New(),
+    };
+    override_skin(p.skel).attachments.Push(att);
+    p.skel.slots.Get(si as int32).attachment_name = gen;
+    return true;
+}
+
+// Restores one slot to the attachment it had before the first SDK override.
+pub fn restore_slot(p: Player, slot_name: string) -> bool {
+    let oi = find_ov(p, slot_name);
+    if (oi < 0) { return false; }
+    let si = spine.slot_index(p.skel, slot_name);
+    if (si < 0) { return false; }
+    p.skel.slots.Get(si as int32).attachment_name = p.ov_orig.Get(oi as int32);
+    p.ov_slot.Remove(oi as int32);
+    p.ov_orig.Remove(oi as int32);
+    return true;
+}
+
+// Restores every overridden slot (attachment or sprite).
+pub fn restore_all(p: Player) {
+    while (p.ov_slot.Len() > 0) {
+        let last = (p.ov_slot.Len() - 1) as int32;
+        let si = spine.slot_index(p.skel, p.ov_slot.Get(last));
+        if (si >= 0) {
+            p.skel.slots.Get(si as int32).attachment_name = p.ov_orig.Get(last);
+        }
+        p.ov_slot.Remove(last);
+        p.ov_orig.Remove(last);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Sockets: bone world transform snapshot
+// ---------------------------------------------------------------------------
+
+pub class Socket {
+    ok: bool;
+    bone: string;
+    x: float64;
+    y: float64;
+    a: float64;
+    b: float64;
+    c: float64;
+    d: float64;
+    rotation: float64;
+    scale_x: float64;
+    scale_y: float64;
+}
+
+fn socket_fail(bone_name: string) -> Socket {
+    return new Socket {
+        ok: false, bone: bone_name, x: 0.0, y: 0.0, a: 0.0, b: 0.0, c: 0.0, d: 0.0,
+        rotation: 0.0, scale_x: 0.0, scale_y: 0.0,
+    };
+}
+
+// World transform of a bone from the player's current pose (recomputes world
+// matrices on demand). a,b,c,d form the column-major 2x2 linear part.
+pub fn create_socket(p: Player, bone_name: string) -> Socket {
+    let bi = spine.bone_index(p.skel, bone_name);
+    if (bi < 0) { return socket_fail(bone_name); }
+    let m = spine.world_matrix(p.state.pose, p.skel, bi);
+    let a = m.m.Get(0);
+    let b = m.m.Get(1);
+    let c = m.m.Get(4);
+    let d = m.m.Get(5);
+    return new Socket {
+        ok: true, bone: bone_name, x: m.m.Get(12), y: m.m.Get(13), a: a, b: b, c: c, d: d,
+        rotation: Math.Atan2(b, a) * 180.0 / Math.Pi(),
+        scale_x: Math.Sqrt(a * a + b * b), scale_y: Math.Sqrt(c * c + d * d),
+    };
+}
+
+// Local point in socket space -> [world_x, world_y].
+pub fn socket_point(s: Socket, local_x: float64, local_y: float64) -> List<float64> {
+    let out: List<float64> = List.New();
+    out.Push(s.x + s.a * local_x + s.c * local_y);
+    out.Push(s.y + s.b * local_x + s.d * local_y);
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// Surface collection: per-player batch and multi-instance scene list
+// ---------------------------------------------------------------------------
+
+// Re-collects the player's current pose into p.batch. Hidden players yield an
+// empty ok batch. Handles region + mesh attachments (spine.surfaces_into).
+pub fn collect(p: Player, sheet: spine.Sheet) -> bool {
+    if (!p.visible) {
+        p.batch.ok = true;
+        p.batch.error = "";
+        p.batch.items.Clear();
+        return true;
+    }
+    return spine.surfaces_into(p.skel, p.state.pose, sheet, p.batch);
+}
+
+pub fn batch(p: Player) -> spine.Batch {
+    return p.batch;
+}
+
+pub class Scene {
+    ok: bool;
+    error: string;
+    items: List<spine.Quad>;
+}
+
+pub fn scene_new() -> Scene {
+    return new Scene { ok: true, error: "", items: List.New() };
+}
+
+pub fn scene_clear(s: Scene) {
+    s.items.Clear();
+    s.ok = true;
+    s.error = "";
+}
+
+// Appends a collected batch with an affine placement:
+// world = (tx + scale_x * x, ty + scale_y * y). Quads and points are copied,
+// so the source player may reuse its batch afterwards. Negative scale mirrors.
+pub fn scene_append(s: Scene, src: spine.Batch, tx: float64, ty: float64,
+    scale_x: float64, scale_y: float64) -> bool {
+    if (!src.ok) {
+        s.ok = false;
+        s.error = src.error;
+        return false;
+    }
+    if (!(scale_x != 0.0) || !(scale_y != 0.0)) {
+        s.ok = false;
+        s.error = "spine-sdk: zero scene scale";
+        return false;
+    }
+    var i: int64 = 0;
+    while (i < src.items.Len()) {
+        let q0 = src.items.Get(i as int32);
+        let q = new spine.Quad {
+            points: List.New(), indices: List.New(),
+            slot: q0.slot, left: q0.left, top: q0.top, width: q0.width, height: q0.height,
+            rgb: q0.rgb, alpha: q0.alpha,
+            x: tx + q0.x * scale_x, y: ty + q0.y * scale_y,
+            xx: q0.xx * scale_x, xy: q0.xy * scale_y,
+            yx: q0.yx * scale_x, yy: q0.yy * scale_y,
+        };
+        var k: int64 = 0;
+        while (k < q0.indices.Len()) {
+            q.indices.Push(q0.indices.Get(k as int32));
+            k += 1;
+        }
+        k = 0;
+        while (k < q0.points.Len()) {
+            let pt = q0.points.Get(k as int32);
+            let np = new spine.MeshPoint {
+                x: tx + pt.x * scale_x, y: ty + pt.y * scale_y,
+                u: pt.u, v: pt.v, bones: List.New(), weights: List.New(),
+            };
+            var b: int64 = 0;
+            while (b < pt.bones.Len()) {
+                np.bones.Push(pt.bones.Get(b as int32));
+                b += 1;
+            }
+            b = 0;
+            while (b < pt.weights.Len()) {
+                np.weights.Push(pt.weights.Get(b as int32));
+                b += 1;
+            }
+            q.points.Push(np);
+            k += 1;
+        }
+        s.items.Push(q);
+        i += 1;
+    }
+    return true;
+}
+
+// Convenience: collect `p` then append to `s` when `with_collect` layout is
+// wanted in one call. Returns false if collection or placement failed.
+pub fn collect_into_scene(p: Player, sheet: spine.Sheet, s: Scene,
+    tx: float64, ty: float64, scale_x: float64, scale_y: float64) -> bool {
+    if (!collect(p, sheet)) {
+        s.ok = false;
+        s.error = p.batch.error;
+        return false;
+    }
+    return scene_append(s, p.batch, tx, ty, scale_x, scale_y);
+}
+
+// ---------------------------------------------------------------------------
+// Bake: fixed-rate local-pose cache (deterministic, no GPU)
+// ---------------------------------------------------------------------------
+
+pub class Baked {
+    ok: bool;
+    error: string;
+    name: string;
+    fps: float64;
+    frames: int64;
+    loop: bool;
+    duration: float64;
+    bones: int64;
+    data: List<float64>;
+}
+
+// Samples local poses at `fps` (clamped 1..240). Frame k is at time k / fps.
+pub fn bake(skel: spine.Skeleton, name: string, fps: float64, loop: bool) -> Baked {
+    let empty: List<float64> = List.New();
+    if (!has_animation(skel, name)) {
+        return new Baked { ok: false, error: "spine-sdk: unknown animation '" + name + "'", name: name,
+            fps: 0.0, frames: 0, loop: loop, duration: 0.0, bones: 0, data: empty };
+    }
+    var rate = fps;
+    if (!(rate >= 1.0)) { rate = 1.0; }
+    if (rate > 240.0) { rate = 240.0; }
+    let anim = skel.animations.Get(spine.animation_index(skel, name) as int32);
+    let dur = anim.duration;
+    var frames: int64 = (dur * rate) as int64 + 1;
+    if (frames < 1) { frames = 1; }
+    if (frames > MAX_BAKE_FRAMES) {
+        return new Baked { ok: false, error: "spine-sdk: bake exceeds frame limit", name: name,
+            fps: rate, frames: frames, loop: loop, duration: dur, bones: skel.bones.Len(), data: empty };
+    }
+    let st = spine.state_new(skel);
+    if (!spine.state_set_track(st, skel, 0, name, 0.0, false, 1.0)) {
+        return new Baked { ok: false, error: st.error, name: name, fps: rate, frames: frames,
+            loop: loop, duration: dur, bones: skel.bones.Len(), data: empty };
+    }
+    let data: List<float64> = List.New();
+    var k: int64 = 0;
+    while (k < frames) {
+        let t = st.tracks.Get(0 as int32);
+        t.time = (k as float64) / rate;
+        if (loop && dur > 0.0) {
+            t.time = t.time - Math.Floor(t.time / dur) * dur;
+        }
+        if (!spine.state_sample(st, skel)) {
+            return new Baked { ok: false, error: st.error, name: name, fps: rate, frames: frames,
+                loop: loop, duration: dur, bones: skel.bones.Len(), data: empty };
+        }
+        var b: int64 = 0;
+        while (b < skel.bones.Len()) {
+            let l = st.pose.local.Get(b as int32);
+            data.Push(l.x);
+            data.Push(l.y);
+            data.Push(l.rotation);
+            data.Push(l.scale_x);
+            data.Push(l.scale_y);
+            data.Push(l.shear_x);
+            data.Push(l.shear_y);
+            b += 1;
+        }
+        k += 1;
+    }
+    return new Baked { ok: true, error: "", name: name, fps: rate, frames: frames, loop: loop,
+        duration: dur, bones: skel.bones.Len(), data: data };
+}
+
+pub fn bake_frame_at(b: Baked, time: float64) -> int64 {
+    if (!b.ok || b.frames <= 0) { return -1; }
+    var t = time;
+    if (t < 0.0) { t = 0.0; }
+    if (b.loop && b.duration > 0.0) {
+        t = t - Math.Floor(t / b.duration) * b.duration;
+    } else if (t > b.duration) {
+        t = b.duration;
+    }
+    var idx: int64 = (t * b.fps) as int64;
+    if (idx < 0) { idx = 0; }
+    if (idx >= b.frames) { idx = b.frames - 1; }
+    return idx;
+}
+
+// Writes the baked local pose into `out` and updates its world matrices.
+pub fn bake_sample(skel: spine.Skeleton, b: Baked, time: float64, out: spine.Pose) -> bool {
+    if (!b.ok || b.bones != skel.bones.Len()) { return false; }
+    if (out.local.Len() != skel.bones.Len() || out.world.Len() != skel.bones.Len()) { return false; }
+    let idx = bake_frame_at(b, time);
+    if (idx < 0) { return false; }
+    let base = idx * b.bones * 7;
+    var i: int64 = 0;
+    while (i < b.bones) {
+        let at = (base + i * 7) as int32;
+        let l = out.local.Get(i as int32);
+        l.x = b.data.Get(at);
+        l.y = b.data.Get((at + 1) as int32);
+        l.rotation = b.data.Get((at + 2) as int32);
+        l.scale_x = b.data.Get((at + 3) as int32);
+        l.scale_y = b.data.Get((at + 4) as int32);
+        l.shear_x = b.data.Get((at + 5) as int32);
+        l.shear_y = b.data.Get((at + 6) as int32);
+        i += 1;
+    }
+    spine.pose_update_world(out, skel);
+    return true;
+}
