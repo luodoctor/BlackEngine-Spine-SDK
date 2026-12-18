@@ -2,7 +2,7 @@
 
 **本模块已内置进 BlackEngine**（`src/lib/Spine.wang`，`import Spine;`，包 `packages/spine`，文档 `docs/Spine.md`）。本仓库是 public 的独立发行镜像，自包含可单独编译。
 
-[Spine.wang](src/Spine.wang) 是 BlackEngine 内置的 Spine 4.3 游戏层模块，与 [spine43.wang](spine43.md) 同层。公开 API 全部 PascalCase，字段沿用仓库 snake_case。底层是纯 Wang 的 `blackengine-spine43` 子集（非官方 Spine Runtime，不依赖 Unity / C# / 官方二进制）。
+[Spine.wang](src/Spine.wang) 是 BlackEngine 内置的 Spine 4.3 游戏层模块，与 `Spine43.wang` 同层。公开 API 全部 PascalCase，字段沿用仓库 snake_case。底层是纯 Wang 的 `blackengine-spine43` 子集（非官方 Spine Runtime，不依赖 Unity / C# / 官方二进制）。
 
 ## 引入
 
@@ -32,7 +32,7 @@ Spine.Collect(player, asset.sheet);
 let batch = Spine.Batch(player);
 ```
 
-包清单：BlackEngine 内 `packages/spine/wang.toml`（`name = "blackengine-spine"`，`version = "1.0.0"`，`entry = "../../src/lib/Spine.wang"`）；独立仓库 `wang.toml` 指向 `src/Spine.wang`。本仓库 `src/vendor/` 固定底层快照（`spine43.wang`、`bmath.wang`、`image.wang`、`png.wang`），无外部路径依赖。GPU 蒙皮继续由 [spine_gpu.wang](spine-gpu.md) 负责，本模块不依赖窗口或 GPU。
+包清单：BlackEngine 内 `packages/spine/wang.toml`（`name = "blackengine-spine"`，`version = "1.0.0"`，`entry = "../../src/lib/Spine.wang"`）；独立仓库 `wang.toml` 指向 `src/Spine.wang`。本仓库 `src/vendor/` 固定底层快照（`Spine43.wang`、`Bmath.wang`、`Image.wang`、`Png.wang`），无外部路径依赖。GPU 蒙皮继续由 `SpineGpu.wang` 负责，本模块不依赖窗口或 GPU。
 
 ## 功能
 
@@ -43,7 +43,7 @@ let batch = Spine.Batch(player);
 - **挂点**：`CreateSocket` / `SocketPoint` / `SocketDirection`，跟随骨骼世界变换。
 - **批次**：`CollectInto` / `Collect` / `Batch` / `NewBatch`，`SceneNew` / `SceneClear` / `SceneAppend` / `CollectIntoScene` 深拷贝四边形并做平移缩放合成，零缩放报错。
 - **烘焙**：`Bake`（1..240 fps、最多 2048 帧、每骨 7 通道）/ `BakeFrameAt` / `BakeSample` / `NewBakedPlayer` / `SetBakedPlayerSpeed` / `SetBakedPlayerLoop` / `SetBakedPlayerPaused` / `BakedPlayerSeek` / `BakedPlayerTick`。
-- **软件预览**：`RenderPreview` / `RenderPreviewBaked`，1..512 尺寸，基于 `spine43` 调色板图集与三角形哈希，用作像素回归。
+- **软件预览**：`RenderPreview` / `RenderPreviewBaked`，1..512 尺寸，基于 `Spine43` 调色板图集与三角形哈希，用作像素回归。
 
 ## 播放语义
 
@@ -55,7 +55,7 @@ let batch = Spine.Batch(player);
 
 ## 限制
 
-与底层 `spine43` 一致：不支持事件时间线、slot 颜色/附件时间线、IK / transform / physics、deform、混叠合成、PMA、outline shader、UUID 特性、旋转或裁剪区域、多页图集。`SetSprite` 不校验图集 key，`Collect` 时才报 `missing atlas region`；`RenderPreview*` 仅绘制 region 附件，mesh 槽位跳过。`wang run` 加载含 animations 的骨架会触发上游解释器栈溢出（无动画骨架正常），用 `wang test` 验证。
+与底层 `Spine43` 一致：不支持事件时间线、slot 颜色/附件时间线、IK / transform / physics、deform、混叠合成、PMA、outline shader、UUID 特性、旋转或裁剪区域、多页图集。`SetSprite` 不校验图集 key，`Collect` 时才报 `missing atlas region`；`RenderPreview*` 仅绘制 region 附件，mesh 槽位跳过。`wang run` 加载含 animations 的骨架会触发上游解释器栈溢出（无动画骨架正常），用 `wang test` 验证。
 
 ## 验证
 

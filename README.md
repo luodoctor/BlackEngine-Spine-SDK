@@ -2,7 +2,7 @@
 
 BlackEngine 的 Spine 4.3 游戏层模块，独立发行镜像。公开 API 全部 PascalCase，`import Spine;` 即可使用。
 
-> 规范实现位于 BlackEngine 仓库 `src/lib/Spine.wang`（内置模块，包清单 `packages/spine`，文档 `docs/Spine.md`）。本仓库同步发布独立树：`src/Spine.wang` 为引擎版镜像（import 改为相对 vendor 路径），`src/vendor/` 固定 `spine43.wang`、`bmath.wang`、`image.wang`、`png.wang` 快照，仓库自包含、无外部依赖。
+> 规范实现位于 BlackEngine 仓库 `src/lib/Spine.wang`（内置模块，包清单 `packages/spine`，文档 `docs/Spine.md`）。本仓库同步发布独立树：`src/Spine.wang` 为引擎版镜像（import 改为相对 vendor 路径），`src/vendor/` 固定 `Spine43.wang`、`Bmath.wang`、`Image.wang`、`Png.wang` 快照，仓库自包含、无外部依赖。
 
 底层是纯 Wang 的 Spine 4.3 子集（非官方 Spine Runtime）。API 形状参考 openSpineSDK（Unity）的 Create/Play/PlayIfChanged/TryPlay/Queue/PlayOnce/Playback/SetSpeed/SetAttachment/SetSprite/CreateSocket/Validate，并补齐多轨队列、事件、皮肤切换、槽位颜色、烘焙回放与预览校验；不引入 Unity、C# 或官方 Spine 二进制。
 
@@ -37,7 +37,7 @@ let batch = Spine.Batch(player);
 - `SetSprite` 不校验图集 key；不存在时在 `Collect` 返回 false，`Batch(player).error` 报 `missing atlas region`。
 - `RenderPreview*` 只绘制 region 附件，mesh 跳过。
 - 本模块不依赖窗口/GPU；GPU 蒙皮由 BlackEngine 的 `spine_gpu.wang` 负责。
-- native AOT：`--native` 目前因上游 `spine43.wang` 使用 `byte[]` 触发工具链 `AOT does not support type byte[] yet`；解释器 `wang test` 全绿。`wang run` 加载含 animations 的骨架会触发上游解释器栈溢出（无动画骨架正常），请用 `wang test` 路径验证。
+- native AOT：`--native` 目前因上游 `Spine43.wang` 使用 `byte[]` 触发工具链 `AOT does not support type byte[] yet`；解释器 `wang test` 全绿。`wang run` 加载含 animations 的骨架会触发上游解释器栈溢出（无动画骨架正常），请用 `wang test` 路径验证。
 
 ## 测试
 
