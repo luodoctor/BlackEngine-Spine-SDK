@@ -55,7 +55,7 @@ let batch = Spine.Batch(player);
 
 ## 限制
 
-原生兼容：Spine43 解析器不依赖 `bytes`，`wang build-cpp` 可原生编译。
+原生兼容：Spine43 解析器不依赖 `bytes`，默认 `wang build` 可原生编译；热更开发使用 `wang run -w` / `wang build-lib`。
 
 与底层 `Spine43` 一致：不支持事件时间线、slot 颜色/附件时间线、IK / transform / physics、deform、混叠合成、PMA、outline shader、UUID 特性、旋转或裁剪区域、多页图集。`SetSprite` 不校验图集 key，`Collect` 时才报 `missing atlas region`；`RenderPreview*` 仅绘制 region 附件，mesh 槽位跳过。`wang run` 加载含 animations 的骨架会触发上游解释器栈溢出（无动画骨架正常），用 `wang test` 验证。
 
