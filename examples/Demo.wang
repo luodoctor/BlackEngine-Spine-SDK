@@ -1,0 +1,38 @@
+// 最小演示：加载 Spine 4.3 JSON + 图集，校验、挂点、收集批次与预览。
+// 验证路径：wang test tests\Spine.test.wang -j 1
+
+import "../src/Spine.wang" as Spine;
+
+let RIG = r##"{
+  "skeleton": {"spine": "4.3.35"},
+  "bones": [{"name": "root"}],
+  "slots": [{"name": "body", "bone": "root", "attachment": "torso"}],
+  "skins": [{"name": "default", "attachments": {"body": {"torso": {"type": "region", "path": "torso.png", "width": 10, "height": 8}}}}]
+}"##;
+
+let ATLAS = "kit.png\nsize: 64,64\nformat: RGBA8888\nfilter: Linear, Linear\nrepeat: none\ntorso.png\n  bounds: 0,0,10,8\n";
+
+fn main() -> int64 {
+    let asset = Spine.LoadAsset(RIG, ATLAS);
+    if (!asset.ok) {
+        Io.Println("load failed: " + asset.error);
+        return 1;
+    }
+    let report = Spine.Validate(asset.skel, asset.sheet);
+    Io.Println(Spine.ReportText(report));
+
+    let player = Spine.NewPlayer(asset.skel);
+    Spine.Sample(player);
+    let socket = Spine.CreateSocket(player, "root");
+    Io.Println("socket: " + ToString(socket.x) + "," + ToString(socket.y));
+
+    if (!Spine.Collect(player, asset.sheet)) {
+        Io.Println("collect failed: " + Spine.Batch(player).error);
+        return 1;
+    }
+    let batch = Spine.Batch(player);
+    Io.Println("quads: " + ToString(batch.items.Len()));
+    let preview = Spine.RenderPreview(player, asset.sheet, 64, 48);
+    Io.Println("preview hash: " + ToString(preview.hash) + " triangles: " + ToString(preview.triangles));
+    return 0;
+}
